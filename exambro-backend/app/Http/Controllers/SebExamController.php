@@ -252,6 +252,10 @@ class SebExamController extends Controller
      */
     public function authenticate(Request $request, Exam $exam)
     {
+        if (!self::isSeb($request)) {
+            return redirect()->route('seb.exam.show', $exam);
+        }
+
         if ($exam->status !== 'active') {
             return view('seb.error', [
                 'exam' => $exam,
@@ -332,6 +336,15 @@ class SebExamController extends Controller
     }
 
     /**
+     * Download File Konfigurasi .seb untuk Portal Utama Siswa (iOS)
+     */
+    public function downloadPortalConfig()
+    {
+        $portalUrl = rtrim(self::getPublicServerBaseUrl(), '/') . '/portal';
+        return $this->buildSebConfigResponse($portalUrl, 'ExaSatrya_Portal.seb');
+    }
+
+    /**
      * Download File Konfigurasi .seb Standar
      */
     public function downloadConfig(Exam $exam)
@@ -340,12 +353,19 @@ class SebExamController extends Controller
             abort(404);
         }
 
-        $examUrl = htmlspecialchars(self::getExamWebUrl($exam), ENT_XML1 | ENT_QUOTES, 'UTF-8');
+        $examUrl = self::getExamWebUrl($exam);
         \Illuminate\Support\Facades\Log::info('SEB config downloaded', [
             'ip' => request()->ip(),
             'ua' => request()->header('User-Agent'),
             'examUrl' => $examUrl,
         ]);
+
+        return $this->buildSebConfigResponse($examUrl, 'Ujian_' . Str::slug($exam->title) . '.seb');
+    }
+
+    private function buildSebConfigResponse(string $startUrl, string $fileName)
+    {
+        $escapedUrl = htmlspecialchars($startUrl, ENT_XML1 | ENT_QUOTES, 'UTF-8');
 
         // Format Plist XML standar Safe Exam Browser untuk iOS & Desktop
         $plistXml = <<<XML
@@ -356,7 +376,7 @@ class SebExamController extends Controller
     <key>originatorVersion</key>
     <string>SEB_iOS_SMKN1Tirtamulya</string>
     <key>startURL</key>
-    <string>{$examUrl}</string>
+    <string>{$escapedUrl}</string>
     <key>allowPreferencesWindow</key>
     <false/>
     <key>browserViewMode</key>
@@ -392,8 +412,6 @@ class SebExamController extends Controller
 </dict>
 </plist>
 XML;
-
-        $fileName = 'Ujian_' . Str::slug($exam->title) . '.seb';
 
         return response($plistXml, 200, [
             'Content-Type' => 'application/seb',

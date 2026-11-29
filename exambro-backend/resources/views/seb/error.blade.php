@@ -66,9 +66,11 @@
     <h2>{{ $title }}</h2>
     <p>{{ $message }}</p>
 
-    <div class="exam-info">
-        Ujian: <strong>{{ $exam->title }}</strong>
-    </div>
+    @if(!empty($exam))
+        <div class="exam-info">
+            Ujian: <strong>{{ $exam->title }}</strong>
+        </div>
+    @endif
 
     @if(!empty($backUrl))
         <a href="{{ $backUrl }}" style="display:inline-flex;align-items:center;justify-content:center;gap:6px;height:40px;padding:0 18px;border-radius:8px;background:#142C5C;color:#FFFFFF;font-size:13.5px;font-weight:700;text-decoration:none;">

@@ -117,6 +117,7 @@
             $sebWebUrl = \App\Http\Controllers\SebExamController::getExamWebUrl($exam);
             $sebSchemeUrl = \App\Http\Controllers\SebExamController::getSebSchemeUrl($exam);
             $serverHost = \App\Http\Controllers\SebExamController::getPublicServerBaseUrl();
+            $appQrPayload = \App\Http\Controllers\WebExamController::getAppQrPayload($exam);
         @endphp
         <div class="card overflow-hidden">
             <div class="card-header border-slate-100 flex-col items-start gap-0.5">
@@ -205,6 +206,17 @@
                                 @else
                                     <span class="text-slate-400">-</span>
                                 @endif
+                            </td>
+                        </tr>
+                        <tr class="hover:bg-slate-50/80 transition-colors">
+                            <td class="font-semibold text-slate-700 whitespace-nowrap">Akses APK Android (QR)</td>
+                            <td class="max-w-md">
+                                <div class="text-slate-600 text-xs">Token QR terenkripsi (link Google Form disembunyikan dari kamera biasa).</div>
+                            </td>
+                            <td class="text-right whitespace-nowrap">
+                                <button type="button" onclick="document.getElementById('appQrModal').showModal()" class="inline-flex items-center px-3 py-1.5 bg-[#142C5C] hover:bg-[#0D2149] text-white rounded-[8px] text-xs font-semibold shadow-2xs transition cursor-pointer">
+                                    Tampilkan QR APK
+                                </button>
                             </td>
                         </tr>
                         <tr class="hover:bg-slate-50/80 transition-colors">
@@ -1029,6 +1041,29 @@ document.addEventListener('DOMContentLoaded', () => {
             </button>
         </div>
     </form>
+</dialog>
+
+<!-- Modal QR Code APK ExaSatrya -->
+<dialog id="appQrModal" class="backdrop:bg-slate-900/40 backdrop:backdrop-blur-xs p-0 rounded-[16px] border border-slate-200 shadow-2xl w-full max-w-sm m-auto overflow-hidden">
+    <div class="px-5 py-4 border-b border-slate-100 bg-white flex items-center justify-between">
+        <div>
+            <h3 class="text-base font-bold text-[#142C5C]">QR Ujian APK Android</h3>
+            <p class="text-xs text-slate-500 mt-0.5">Scan lewat aplikasi ExaSatrya (link tersembunyi).</p>
+        </div>
+        <button type="button" onclick="document.getElementById('appQrModal').close()" class="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer">
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
+        </button>
+    </div>
+    <div class="p-6 bg-white text-center">
+        <div class="inline-block p-3 bg-white border border-slate-200 rounded-2xl shadow-sm mb-3">
+            <img src="https://api.qrserver.com/v1/create-qr-code/?size=240x240&data={{ urlencode($appQrPayload) }}" alt="QR Code ExaSatrya" class="w-48 h-48 block mx-auto">
+        </div>
+        <div class="text-sm font-bold text-[#142C5C]">{{ $exam->title }}</div>
+        <p class="text-xs text-slate-500 mt-1 mb-3">Tautan Google Form tidak ditampilkan di QR ini dan hanya dapat dibuka dari APK ExaSatrya.</p>
+        <div class="text-[11px] text-[#142C5C] bg-slate-100 border border-slate-200 px-2.5 py-1.5 rounded-lg">
+            Server: <strong class="tabular-nums">{{ $serverHost }}</strong>
+        </div>
+    </div>
 </dialog>
 
 <!-- Modal QR Code Safe Exam Browser -->

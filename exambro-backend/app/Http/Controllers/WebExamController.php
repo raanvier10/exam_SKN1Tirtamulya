@@ -16,6 +16,18 @@ use Illuminate\Support\Str;
 
 class WebExamController extends Controller
 {
+    private function isOfficialAppRequest(Request $request): bool
+    {
+        if (SebExamController::isSeb($request)) {
+            return true;
+        }
+
+        $appHeader = (string) $request->header('X-ExaSatrya-App', '');
+        $ua = (string) $request->userAgent();
+
+        return str_contains($appHeader, 'ExaSatrya') || str_contains($ua, 'ExaSatryaMini');
+    }
+
     private function isVerifiedStudent(Request $request, ?User $user): bool
     {
         return $user
@@ -83,6 +95,27 @@ class WebExamController extends Controller
 
     public function index(Request $request)
     {
+        if (!$this->isOfficialAppRequest($request)) {
+            $apkPath = public_path('downloads/ExaSatrya.apk');
+            $apkAvailable = is_file($apkPath);
+            $apkBytes = $apkAvailable ? (int) filesize($apkPath) : 0;
+            $apkSizeLabel = $apkBytes >= 1048576
+                ? number_format($apkBytes / 1048576, 2) . ' MB'
+                : round($apkBytes / 1024) . ' KB';
+
+            $sebConfigUrl = rtrim(SebExamController::getPublicServerBaseUrl(), '/') . '/download/seb';
+            $sebPortalSchemeUrl = preg_replace('/^https:\/\//i', 'sebs://', $sebConfigUrl);
+            if ($sebPortalSchemeUrl === $sebConfigUrl) {
+                $sebPortalSchemeUrl = preg_replace('/^http:\/\//i', 'seb://', $sebConfigUrl);
+            }
+
+            return view('web-exam.download-apk', [
+                'apkAvailable' => $apkAvailable,
+                'apkSizeLabel' => $apkSizeLabel,
+                'sebPortalSchemeUrl' => $sebPortalSchemeUrl,
+            ]);
+        }
+
         $user = Auth::user();
         $verified = $this->isVerifiedStudent($request, $user);
 
@@ -191,6 +224,10 @@ class WebExamController extends Controller
 
     public function login(Request $request)
     {
+        if (!$this->isOfficialAppRequest($request)) {
+            return redirect()->route('student.portal');
+        }
+
         $credentials = $request->validate([
             'username' => ['required', 'string', 'max:255'],
             'password' => ['required', 'string', 'max:255'],
@@ -215,6 +252,63 @@ class WebExamController extends Controller
         $request->session()->regenerate();
         $request->session()->put('web_portal_verified', true);
         $this->resolveBrowserId($request);
+
+        if ($intendedExamId = $request->session()->pull('app_intended_exam_id')) {
+            return redirect()->route('portal.exam', $intendedExamId);
+        }
+
+        return redirect()->route('student.portal');
+    }
+
+    public static function getAppQrSignature(Exam $exam): string
+    {
+        $payload = $exam->id . '|' . strtoupper(trim((string) ($exam->access_code ?? '')));
+        return substr(hash_hmac('sha256', $payload, (string) config('exam.app_secret')), 0, 16);
+    }
+
+    public static function getAppQrPayload(Exam $exam): string
+    {
+        $baseUrl = rtrim(SebExamController::getPublicServerBaseUrl(), '/');
+        $sig = static::getAppQrSignature($exam);
+
+        return 'exasatrya://exam?u=' . rawurlencode($baseUrl) . '&e=' . $exam->id . '&s=' . $sig;
+    }
+
+    public function appEnter(Request $request)
+    {
+        if (!$this->isOfficialAppRequest($request)) {
+            return response()->view('seb.error', [
+                'exam' => null,
+                'title' => 'Akses Ditolak',
+                'message' => 'Tautan QR ini hanya dapat dibuka menggunakan aplikasi resmi ExaSatrya.',
+                'backUrl' => route('student.portal'),
+            ], 403);
+        }
+
+        $examId = (int) $request->query('e', 0);
+        $sig = strtolower(trim((string) $request->query('s', '')));
+        $exam = $examId > 0 ? Exam::find($examId) : null;
+
+        if (!$exam || $sig === '' || !hash_equals(static::getAppQrSignature($exam), $sig)) {
+            return response()->view('seb.error', [
+                'exam' => $exam,
+                'title' => 'QR Ujian Tidak Valid',
+                'message' => 'Kode QR ujian tidak valid atau sudah diperbarui. Silakan scan ulang QR terbaru dari pengawas.',
+                'backUrl' => route('student.portal'),
+            ], 403);
+        }
+
+        $expectedCode = strtoupper(trim((string) ($exam->access_code ?? '')));
+        if ($expectedCode !== '') {
+            $request->session()->put("verified_exam_code_{$exam->id}", $expectedCode);
+        }
+
+        $user = Auth::user();
+        if ($this->isVerifiedStudent($request, $user)) {
+            return redirect()->route('portal.exam', $exam);
+        }
+
+        $request->session()->put('app_intended_exam_id', $exam->id);
 
         return redirect()->route('student.portal');
     }
@@ -260,6 +354,10 @@ class WebExamController extends Controller
 
     public function verifyCode(Request $request, Exam $exam)
     {
+        if (!$this->isOfficialAppRequest($request)) {
+            return redirect()->route('student.portal');
+        }
+
         $user = Auth::user();
         if (!$this->isVerifiedStudent($request, $user)) {
             return redirect()->route('student.portal')->with('error', 'Silakan login dengan NIS siswa terlebih dahulu.');
@@ -292,6 +390,10 @@ class WebExamController extends Controller
 
     public function showExam(Request $request, Exam $exam)
     {
+        if (!$this->isOfficialAppRequest($request)) {
+            return redirect()->route('student.portal');
+        }
+
         $backUrl = route('student.portal');
         $user = Auth::user();
         if (!$this->isVerifiedStudent($request, $user)) {
@@ -440,7 +542,7 @@ class WebExamController extends Controller
     public function recordViolation(Request $request, Exam $exam)
     {
         $user = Auth::user();
-        if (!$this->isVerifiedStudent($request, $user)) {
+        if (!$this->isOfficialAppRequest($request) || !$this->isVerifiedStudent($request, $user)) {
             return response()->json(['message' => 'Unauthorized'], 403);
         }
 
@@ -463,6 +565,25 @@ class WebExamController extends Controller
 
         if ($session->status !== 'ACTIVE') {
             return response()->json(['locked' => false, 'violations' => 0, 'max_violation' => (int) $exam->max_violation]);
+        }
+
+        $now = Carbon::now();
+        if ($session->expired_at && $now->gt($session->expired_at)) {
+            $session->update(['status' => 'COMPLETED']);
+            ExamParticipant::where('exam_id', $exam->id)
+                ->where('user_id', $user->id)
+                ->where('status', '!=', 'locked')
+                ->update([
+                    'status' => 'finished',
+                    'finished_at' => $session->expired_at,
+                ]);
+
+            return response()->json([
+                'locked' => false,
+                'expired' => true,
+                'violations' => 0,
+                'max_violation' => (int) $exam->max_violation,
+            ]);
         }
 
         $type = strtoupper(trim((string) $request->input('type', 'APP_SWITCH')));

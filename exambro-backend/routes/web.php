@@ -20,13 +20,23 @@ Route::post('/portal/login', [WebExamController::class, 'login'])->middleware('t
 Route::post('/portal/logout', [WebExamController::class, 'logout'])->name('portal.logout');
 Route::post('/portal/change-password', [WebExamController::class, 'changePassword'])->middleware('throttle:5,1')->name('portal.change-password');
 Route::get('/ujian/{exam}', [WebExamController::class, 'showExam'])->name('portal.exam');
+Route::get('/app/enter', [WebExamController::class, 'appEnter'])->name('portal.app-enter');
 Route::post('/ujian/{exam}/verify-code', [WebExamController::class, 'verifyCode'])->middleware('throttle:exam-code')->name('portal.verify-code');
 Route::post('/ujian/{exam}/violation', [WebExamController::class, 'recordViolation'])->middleware('throttle:web-violation')->name('portal.violation');
 Route::post('/ujian/{exam}/finish', [WebExamController::class, 'finish'])->name('portal.finish');
 
 Route::get('/download/apk', function () {
-    return redirect()->route('student.portal');
+    $path = public_path('downloads/ExaSatrya.apk');
+    if (!is_file($path)) {
+        return redirect()->route('student.portal')->with('error', 'File APK ExaSatrya belum tersedia di server.');
+    }
+
+    return response()->download($path, 'ExaSatrya.apk', [
+        'Content-Type' => 'application/vnd.android.package-archive',
+    ]);
 })->name('download.apk');
+
+Route::get('/download/seb', [SebExamController::class, 'downloadPortalConfig'])->name('download.seb');
 
 Route::get('/download', function () {
     return redirect()->route('student.portal');
@@ -142,6 +152,7 @@ Route::prefix('admin')->name('admin.')->group(function () {
         Route::post('/exams/{exam}/students/{user}/reset', [ExamController::class, 'resetStudentSession'])->name('exams.students.reset');
         Route::get('/unlock', [ExamController::class, 'unlockCenter'])->name('unlock.index');
         Route::get('/unlock/export', [ExamController::class, 'exportUnlockExcel'])->name('unlock.export');
+        Route::get('/access-codes', [ExamController::class, 'accessCodes'])->name('access-codes.index');
         Route::post('/exams/bulk-delete', [ExamController::class, 'destroyBulk'])->name('exams.bulk-delete');
         Route::resource('exams', ExamController::class);
 

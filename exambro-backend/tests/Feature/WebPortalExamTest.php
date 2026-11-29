@@ -29,10 +29,36 @@ class WebPortalExamTest extends TestCase
             'status' => 'active',
         ]);
 
-        // 1. /darurat sudah dihapus (404), /download/apk redirect ke /portal, dan /portal tanpa PIN global
+        $appHeaders = ['X-ExaSatrya-App' => 'ExaSatrya-Mini/1.0'];
+
+        // 1. /darurat sudah dihapus (404), browser biasa di /portal diarahkan ke halaman download APK & SEB iOS, /download/apk & /download/seb mengunduh file
         $this->get('/darurat')->assertNotFound();
-        $this->get('/download/apk')->assertRedirect(route('student.portal'));
         $this->get(route('student.portal'))
+            ->assertOk()
+            ->assertSee('Download APK ExaSatrya')
+            ->assertSee('Buka di Safe Exam Browser')
+            ->assertDontSee('Masuk Peserta Ujian');
+
+        $downloadResp = $this->get(route('download.apk'));
+        $downloadResp->assertOk();
+        $this->assertStringContainsString('ExaSatrya.apk', (string) $downloadResp->headers->get('content-disposition'));
+
+        $sebResp = $this->get(route('download.seb'));
+        $sebResp->assertOk();
+        $this->assertStringContainsString('application/seb', (string) $sebResp->headers->get('content-type'));
+        $sebResp->assertSee('<key>startURL</key>', false)->assertSee('/portal', false);
+
+        // Dari dalam SEB iOS, halaman login portal tampil normal
+        $this->withHeaders(['User-Agent' => 'SafeExamBrowser/3.4.0 (iOS)'])
+            ->get(route('student.portal'))
+            ->assertOk()
+            ->assertSee('Portal Ujian Resmi Siswa')
+            ->assertSee('Masuk Peserta Ujian');
+        $this->flushHeaders();
+
+        // Dari dalam APK resmi, halaman login portal tampil normal
+        $this->withHeaders($appHeaders)
+            ->get(route('student.portal'))
             ->assertOk()
             ->assertSee('Portal Ujian Resmi Siswa')
             ->assertSee('Masuk Peserta Ujian')
@@ -89,13 +115,21 @@ class WebPortalExamTest extends TestCase
             ->assertSee('Kode Masuk Ujian (PIN)')
             ->assertSee($exam->access_code);
 
-        // 4. Siswa login di /portal cukup NIS + password dan hanya melihat jadwal kelasnya
+        // 4. Browser biasa ditolak ke halaman download; siswa dari APK login di /portal cukup NIS + password dan hanya melihat jadwal kelasnya
+        $this->flushHeaders();
         $this->post(route('portal.login'), [
+            'username' => '2026101',
+            'password' => 'rahasia',
+        ])->assertRedirect(route('student.portal'));
+        $this->assertNull(session('web_portal_verified'));
+
+        $this->withHeaders($appHeaders)->post(route('portal.login'), [
             'username' => '2026101',
             'password' => 'rahasia',
         ])->assertRedirect(route('student.portal'));
 
         $this->actingAs($student)
+            ->withHeaders($appHeaders)
             ->withSession(['web_portal_verified' => true])
             ->get(route('student.portal'))
             ->assertOk()
@@ -120,8 +154,15 @@ class WebPortalExamTest extends TestCase
         $student->refresh();
         $this->assertTrue(Hash::check('baru1234', $student->password));
 
-        // 6. Masuk /ujian/{exam} meminta kode masuk ujian; salah ditolak, benar masuk & kunci 1 browser
+        // 6. Masuk /ujian/{exam} dari browser biasa diarahkan ke download; dari APK meminta kode masuk ujian
+        $this->flushHeaders();
         $this->actingAs($student)
+            ->withSession(['web_portal_verified' => true, 'web_browser_id' => 'BROWSERONE1'])
+            ->get(route('portal.exam', $exam))
+            ->assertRedirect(route('student.portal'));
+
+        $this->actingAs($student)
+            ->withHeaders($appHeaders)
             ->withSession(['web_portal_verified' => true, 'web_browser_id' => 'BROWSERONE1'])
             ->get(route('portal.exam', $exam))
             ->assertOk()
@@ -129,16 +170,19 @@ class WebPortalExamTest extends TestCase
             ->assertSee('Kode Ujian (PIN)');
 
         $this->actingAs($student)
+            ->withHeaders($appHeaders)
             ->withSession(['web_portal_verified' => true, 'web_browser_id' => 'BROWSERONE1'])
             ->post(route('portal.verify-code', $exam), ['access_code' => 'SALAH9'])
             ->assertSessionHas('error');
 
         $this->actingAs($student)
+            ->withHeaders($appHeaders)
             ->withSession(['web_portal_verified' => true, 'web_browser_id' => 'BROWSERONE1'])
             ->post(route('portal.verify-code', $exam), ['access_code' => $exam->access_code])
             ->assertRedirect(route('portal.exam', $exam));
 
         $this->actingAs($student)
+            ->withHeaders($appHeaders)
             ->withSession([
                 'web_portal_verified' => true,
                 'web_browser_id' => 'BROWSERONE1',
@@ -154,15 +198,24 @@ class WebPortalExamTest extends TestCase
         // Browser kedua ditolak selama sesi aktif di browser pertama
         $this->flushSession();
         $this->actingAs($student)
+            ->withHeaders($appHeaders)
             ->withUnencryptedCookie('exasatrya_browser', 'BROWSERTWO2')
             ->withSession(['web_portal_verified' => true, 'web_browser_id' => 'BROWSERTWO2'])
             ->get(route('portal.exam', $exam))
             ->assertOk()
             ->assertSee('Sesi Aktif di Perangkat Lain');
 
-        // 7. Pelanggaran -> terkunci -> tampil UJIAN WEB di buka kunci -> buka kunci -> selesai
+        // 7. Pelanggaran ditolak dari browser biasa -> dari APK tercatat -> terkunci -> buka kunci -> selesai
         $this->flushSession();
+        $this->flushHeaders();
         $this->actingAs($student)
+            ->withUnencryptedCookie('exasatrya_browser', 'BROWSERONE1')
+            ->withSession(['web_portal_verified' => true, 'web_browser_id' => 'BROWSERONE1'])
+            ->postJson(route('portal.violation', $exam), ['type' => 'WEB_TAB_SWITCH'])
+            ->assertStatus(403);
+
+        $this->actingAs($student)
+            ->withHeaders($appHeaders)
             ->withUnencryptedCookie('exasatrya_browser', 'BROWSERONE1')
             ->withSession(['web_portal_verified' => true, 'web_browser_id' => 'BROWSERONE1'])
             ->postJson(route('portal.violation', $exam), ['type' => 'WEB_TAB_SWITCH'])
@@ -187,11 +240,65 @@ class WebPortalExamTest extends TestCase
             ->assertSessionHas('success');
 
         $this->actingAs($student)
+            ->withHeaders($appHeaders)
             ->withUnencryptedCookie('exasatrya_browser', 'BROWSERONE1')
             ->withSession(['web_portal_verified' => true, 'web_browser_id' => 'BROWSERONE1'])
             ->post(route('portal.finish', $exam))
             ->assertOk()
             ->assertSee('Ujian Berhasil Diselesaikan!');
+    }
+
+    public function test_record_violation_closes_expired_session_instead_of_locking(): void
+    {
+        $class = StudentClass::create(['name' => 'XI TKJ 9', 'description' => 'TKJ']);
+        $student = User::factory()->create([
+            'username' => '2026888',
+            'password' => Hash::make('pass123'),
+            'role' => 'siswa',
+            'class_id' => $class->id,
+            'status' => 'active',
+        ]);
+        $exam = Exam::create([
+            'title' => 'PAS Expired Violation Check',
+            'type' => 'uas',
+            'google_form_url' => 'https://docs.google.com/forms/d/e/1FAIpQLSeExpiredCheck/viewform',
+            'start_at' => now()->subHours(2),
+            'end_at' => now()->addHour(),
+            'duration' => 60,
+            'max_violation' => 1,
+            'status' => 'active',
+        ]);
+        $exam->classes()->sync([$class->id]);
+
+        \App\Models\ExamParticipant::create([
+            'exam_id' => $exam->id,
+            'user_id' => $student->id,
+            'status' => 'working',
+            'started_at' => now()->subMinutes(90),
+        ]);
+        $session = ExamSession::create([
+            'exam_id' => $exam->id,
+            'user_id' => $student->id,
+            'device_id' => 'WEB_PORTAL_EXP1',
+            'session_token' => 'tok_expired_123',
+            'started_at' => now()->subMinutes(90),
+            'expired_at' => now()->subMinutes(30),
+            'status' => 'ACTIVE',
+        ]);
+
+        $this->actingAs($student)
+            ->withHeaders(['X-ExaSatrya-App' => 'ExaSatrya-Mini/1.0'])
+            ->withSession(['web_portal_verified' => true])
+            ->postJson(route('portal.violation', $exam), ['type' => 'WEB_TAB_SWITCH'])
+            ->assertOk()
+            ->assertJson(['locked' => false, 'expired' => true]);
+
+        $this->assertSame('COMPLETED', $session->fresh()->status);
+        $this->assertDatabaseHas('exam_participants', [
+            'exam_id' => $exam->id,
+            'user_id' => $student->id,
+            'status' => 'finished',
+        ]);
     }
 
     public function test_weekly_schedule_shows_monday_to_friday_including_earlier_days_in_week(): void
@@ -234,6 +341,7 @@ class WebPortalExamTest extends TestCase
         $fridayExam->classes()->sync([$class->id]);
 
         $this->actingAs($student)
+            ->withHeaders(['X-ExaSatrya-App' => 'ExaSatrya-Mini/1.0'])
             ->withSession(['web_portal_verified' => true])
             ->get(route('student.portal'))
             ->assertOk()
@@ -259,13 +367,112 @@ class WebPortalExamTest extends TestCase
                 'status' => 'active',
             ]);
 
-            $response = $this->post(route('portal.login'), [
-                'username' => $nis,
-                'password' => 'pass123',
-            ]);
+            $response = $this->withHeaders(['X-ExaSatrya-App' => 'ExaSatrya-Mini/1.0'])
+                ->post(route('portal.login'), [
+                    'username' => $nis,
+                    'password' => 'pass123',
+                ]);
 
             $this->assertNotSame(429, $response->getStatusCode(), "Login {$i} should not be rate-limited on shared school IP");
             $response->assertRedirect(route('student.portal'));
         }
+    }
+
+    public function test_app_enter_rejects_regular_browser_and_redirects_verified_apk_after_login(): void
+    {
+        $class = StudentClass::create(['name' => 'XI TJKT 2', 'description' => 'TJKT']);
+        $student = User::factory()->create([
+            'username' => '2026999',
+            'password' => Hash::make('pass123'),
+            'role' => 'siswa',
+            'class_id' => $class->id,
+            'status' => 'active',
+        ]);
+        $exam = Exam::create([
+            'title' => 'PAS Keamanan Web',
+            'type' => 'uas',
+            'google_form_url' => 'https://docs.google.com/forms/d/e/1FAIpQLSeAppEnter/viewform',
+            'start_at' => now()->subMinutes(5),
+            'end_at' => now()->addHour(),
+            'duration' => 60,
+            'max_violation' => 2,
+            'status' => 'active',
+        ]);
+        $exam->classes()->sync([$class->id]);
+
+        $sig = \App\Http\Controllers\WebExamController::getAppQrSignature($exam);
+
+        // Browser biasa tanpa header APK ditolak 403
+        $this->get(route('portal.app-enter', ['e' => $exam->id, 's' => $sig]))
+            ->assertStatus(403);
+
+        // Signature salah dari APK juga ditolak 403
+        $this->withHeaders(['X-ExaSatrya-App' => 'ExaSatrya-Mini/1.0'])
+            ->get(route('portal.app-enter', ['e' => $exam->id, 's' => 'invalid000000000']))
+            ->assertStatus(403);
+
+        // QR valid dari APK menyimpan intended exam lalu langsung masuk /ujian/{exam} setelah login
+        $this->withHeaders(['X-ExaSatrya-App' => 'ExaSatrya-Mini/1.0'])
+            ->get(route('portal.app-enter', ['e' => $exam->id, 's' => $sig]))
+            ->assertRedirect(route('student.portal'));
+
+        $this->withHeaders(['X-ExaSatrya-App' => 'ExaSatrya-Mini/1.0'])
+            ->post(route('portal.login'), [
+                'username' => '2026999',
+                'password' => 'pass123',
+            ])->assertRedirect(route('portal.exam', $exam));
+    }
+
+    public function test_access_codes_menu_lists_scoped_exams_classes_and_qr_links(): void
+    {
+        $classA = StudentClass::create(['name' => 'XI TJKT 1', 'description' => 'TJKT']);
+        $classB = StudentClass::create(['name' => 'XI AKL 1', 'description' => 'AKL']);
+
+        $teacherA = User::factory()->create(['role' => 'guru', 'status' => 'active']);
+        $teacherB = User::factory()->create(['role' => 'guru', 'status' => 'active']);
+
+        $examA = Exam::create([
+            'title' => 'UTS Jaringan Dasar',
+            'type' => 'uts',
+            'google_form_url' => 'https://docs.google.com/forms/d/e/1FAIpQLSeTeacherA/viewform',
+            'start_at' => now()->subMinutes(10),
+            'end_at' => now()->addHour(),
+            'duration' => 60,
+            'max_violation' => 3,
+            'status' => 'active',
+            'created_by' => $teacherA->id,
+        ]);
+        $examA->classes()->sync([$classA->id]);
+
+        $examB = Exam::create([
+            'title' => 'UTS Akuntansi Biaya',
+            'type' => 'uts',
+            'google_form_url' => 'https://docs.google.com/forms/d/e/1FAIpQLSeTeacherB/viewform',
+            'start_at' => now()->subMinutes(10),
+            'end_at' => now()->addHour(),
+            'duration' => 60,
+            'max_violation' => 3,
+            'status' => 'active',
+            'created_by' => $teacherB->id,
+        ]);
+        $examB->classes()->sync([$classB->id]);
+
+        $this->actingAs($teacherA)
+            ->get(route('admin.access-codes.index'))
+            ->assertOk()
+            ->assertSee('UTS Jaringan Dasar')
+            ->assertSee('XI TJKT 1')
+            ->assertSee($examA->access_code)
+            ->assertSee('QR iOS (SEB)')
+            ->assertDontSee('UTS Akuntansi Biaya');
+
+        $admin = User::factory()->create(['role' => 'admin', 'status' => 'active']);
+        $this->actingAs($admin)
+            ->get(route('admin.access-codes.index', ['class_id' => $classB->id]))
+            ->assertOk()
+            ->assertSee('UTS Akuntansi Biaya')
+            ->assertSee('XI AKL 1')
+            ->assertSee($examB->access_code)
+            ->assertDontSee('UTS Jaringan Dasar');
     }
 }

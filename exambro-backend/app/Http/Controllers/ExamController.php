@@ -1107,6 +1107,73 @@ class ExamController extends Controller
         return back()->with('success', "Kode masuk ujian diperbarui menjadi: {$code}");
     }
 
+    public function accessCodes(Request $request)
+    {
+        $deptClassIds = $this->departmentClassIds();
+        $search = trim((string) $request->input('search', ''));
+        $classId = $request->input('class_id');
+        $date = trim((string) $request->input('date', ''));
+        $status = $request->input('status', 'active');
+
+        $query = Exam::with(['classes', 'creator'])->latest('start_at');
+
+        if ($search !== '') {
+            $query->where(function ($q) use ($search) {
+                $q->where('title', 'like', "%{$search}%")
+                  ->orWhere('access_code', 'like', "%{$search}%");
+            });
+        }
+
+        if ($request->filled('class_id')) {
+            $query->whereHas('classes', fn ($q) => $q->where('classes.id', $classId));
+        }
+
+        if ($date !== '') {
+            $query->whereDate('start_at', $date);
+        }
+
+        if ($status !== '' && $status !== 'all') {
+            $query->where('status', $status);
+        }
+
+        if (Auth::user()->isTeacher()) {
+            $query->where(function ($q) {
+                $q->where('created_by', Auth::id())
+                  ->orWhereNull('created_by')
+                  ->orWhereHas('creator', fn ($sq) => $sq->where('role', 'admin'));
+            });
+        }
+
+        if ($deptClassIds !== null) {
+            $query->whereHas('classes', fn ($q) => $q->whereIn('classes.id', $deptClassIds));
+        }
+
+        $exams = $query->get()->map(function (Exam $exam) use ($deptClassIds) {
+            $exam->seb_scheme_url = SebExamController::getSebSchemeUrl($exam);
+            $exam->app_qr_payload = WebExamController::getAppQrPayload($exam);
+            $exam->can_manage_code = !(Auth::user()->isTeacher() && $exam->created_by !== Auth::id())
+                && $this->canPicManageFullExam($exam, $deptClassIds);
+
+            return $exam;
+        });
+
+        $classes = \App\Models\StudentClass::when($deptClassIds !== null, fn ($q) => $q->whereIn('id', $deptClassIds))
+            ->orderBy('name')
+            ->get();
+
+        $serverHost = SebExamController::getPublicServerBaseUrl();
+
+        return view('admin.access-codes.index', compact(
+            'exams',
+            'classes',
+            'search',
+            'classId',
+            'date',
+            'status',
+            'serverHost'
+        ));
+    }
+
     public function destroy(Exam $exam)
     {
         if (Auth::user()->isTeacher() && $exam->created_by !== Auth::id()) {
