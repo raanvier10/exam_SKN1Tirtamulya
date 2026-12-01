@@ -210,6 +210,27 @@ class SecurityHardeningTest extends TestCase
         $this->assertGuest();
     }
 
+    public function test_active_admin_can_login_and_open_dashboard(): void
+    {
+        User::factory()->create([
+            'username' => 'admin_test_login',
+            'password' => Hash::make('password123'),
+            'role' => 'admin',
+            'status' => 'active',
+        ]);
+
+        $resp = $this->withSession(['admin_login_captcha' => 'ABCDE'])
+            ->followingRedirects()
+            ->post(route('admin.login.post'), [
+                'username' => 'admin_test_login',
+                'password' => 'password123',
+                'captcha' => 'ABCDE',
+            ]);
+
+        $resp->assertStatus(200);
+        $this->assertAuthenticated();
+    }
+
     public function test_student_controller_blocks_access_to_non_student_accounts(): void
     {
         $admin = User::factory()->create(['role' => 'admin', 'status' => 'active']);
