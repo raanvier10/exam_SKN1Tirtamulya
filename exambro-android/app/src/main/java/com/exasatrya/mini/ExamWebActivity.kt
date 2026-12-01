@@ -205,6 +205,7 @@ class ExamWebActivity : Activity() {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    CookieManager.getInstance().flush()
                     view?.evaluateJavascript(
                         """
                         (function() {
@@ -244,6 +245,7 @@ class ExamWebActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        CookieManager.getInstance().flush()
         clockHandler.removeCallbacks(clockRunnable)
     }
 
